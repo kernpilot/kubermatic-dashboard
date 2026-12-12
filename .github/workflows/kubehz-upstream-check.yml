@@ -12,16 +12,25 @@
 #   that KKP series itself. The issue names the versions and the steps of a
 #   new series (the image must be in Harbor before the KKP fork moves);
 # - the default branch is not the newest series branch.
-# Each finding opens (or comments on) one issue per title with the label
-# ci-red:upstream-sync, and fails the job: the kubehz ops agent watches the
-# label and the failed runs on the default branch. A dry run gives no label
-# and starts each title with "[dry run]". Any other failure, a cancel or a
-# timeout opens the issue "upstream-sync: the dashboard check failed".
+# The findings of a run go into the one issue of this check, with the title
+# "upstream-sync: kubermatic-dashboard needs a hand" and the label
+# ci-red:upstream-sync, and fail the job: a maintainer watches the label
+# and the failed runs on the default branch. Any other failure, a cancel or
+# a timeout comments on the same issue. kubehz/open-issue.sh uses
+# an open issue only when github-actions[bot] opened it (GITHUB_TOKEN), the
+# first line of its body is the marker ISSUE_MARKER, and it has the label: an
+# issue that a person opened with the same title is not used. A dry run
+# gives no label, another marker, and a title that starts with "[dry run]".
 #
-# The KKP fork (kernpilot/kubermatic) is private, and GITHUB_TOKEN reads
-# only this repository. The secret KKP_FORK_READ_TOKEN (contents read on
+# The reads of this repository use GITHUB_TOKEN (GH_TOKEN; contents read),
+# so they work when the repository is private. The KKP fork
+# (kernpilot/kubermatic) is private, and GITHUB_TOKEN reads only this
+# repository. The secret KKP_FORK_READ_TOKEN (contents read on
 # kernpilot/kubermatic) lets the check read it. Without the secret, the check
-# uses the minor of the newest series here, and a warning says so.
+# uses the minor of the newest series here, and a warning says so. Each token
+# reaches git as an auth header in the environment of one git command, never
+# on a command line, and the job never prints it. The checkout keeps no
+# credentials.
 #
 # This repository is public, so the job runs on a GitHub-hosted runner,
 # never on the kubehz fleet. GitHub starts the schedule from the default
@@ -56,6 +65,7 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       PREFIX: ${{ github.event.inputs.dry_run == 'true' && '[dry run] ' || '' }}
       ISSUE_LABEL: ${{ github.event.inputs.dry_run != 'true' && 'ci-red:upstream-sync' || '' }}
+      ISSUE_MARKER: ${{ github.event.inputs.dry_run == 'true' && '<!-- kubehz-upstream-check:dry-run -->' || '<!-- kubehz-upstream-check -->' }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with: { persist-credentials: false }
@@ -68,7 +78,7 @@ jobs:
           set +e; kubehz/upstream-check.sh; rc=$?; set -e
           if [ "$rc" = 3 ]; then
             echo "issued=true" >> "$GITHUB_OUTPUT"
-            echo "::error title=upstream-check::this fork needs a new series branch or a new default branch; an issue has the steps"
+            echo "::error title=upstream-check::this fork needs a new series branch or a new default branch; the issue has the steps"
             exit 1
           fi
           exit "$rc"
@@ -79,4 +89,4 @@ jobs:
         run: |
           body="$RUNNER_TEMP/body.md"
           printf 'A step of the kubehz-upstream-check job failed or was cancelled. Read the run: %s\n' "$RUN_URL" > "$body"
-          kubehz/open-issue.sh "${PREFIX}upstream-sync: the dashboard check failed" "$body" "$ISSUE_LABEL"
+          kubehz/open-issue.sh "${PREFIX}upstream-sync: kubermatic-dashboard needs a hand" "$body" "$ISSUE_LABEL"

@@ -6,6 +6,8 @@
 #
 #   kubehz/upstream-check_test.sh
 #
+# A git wrapper on PATH logs each git command line and the auth header in
+# its environment, so the tests see which read gets which token.
 # The backticks in single quotes are markdown code spans, not expansions.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -27,9 +29,12 @@ export GIT_COMMITTER_NAME=committer GIT_COMMITTER_EMAIL=committer@example.com
 fails=0
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
+T="upstream-sync: kubermatic-dashboard needs a hand"
+MARK='<!-- kubehz-upstream-check -->'
 
+# The stub API. $WORK/extra.json, when it exists, adds answers or replaces them.
 cat >"$WORK/stub.py" <<'EOF'
-import json, sys, http.server
+import json, os, sys, http.server
 work = sys.argv[1]
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -44,6 +49,8 @@ class H(http.server.BaseHTTPRequestHandler):
             "GET /repos/o/r/issues": [200, []],
             "POST /repos/o/r/issues": [201, {"number": 1, "html_url": "https://example.test/o/r/issues/1"}],
         }
+        if os.path.exists(f"{work}/extra.json"):
+            answers.update(json.load(open(f"{work}/extra.json")))
         status, payload = answers.get(f"{method} {path}", [404, {"message": "Not Found"}])
         out = json.dumps(payload).encode()
         self.send_response(status)
@@ -63,8 +70,19 @@ for _ in $(seq 50); do [[ -s "$WORK/port" ]] && break; sleep 0.1; done
 [[ -s "$WORK/port" ]] || { echo "the stub server did not start"; exit 1; }
 API="http://127.0.0.1:$(cat "$WORK/port")"
 titles() { jq -r 'select(.method == "POST" and .path == "/repos/o/r/issues") | .body.title' "$WORK/requests.jsonl"; }
-body_of() { jq -r --arg t "$1" 'select(.method == "POST" and .path == "/repos/o/r/issues" and .body.title == $t) | .body.body' "$WORK/requests.jsonl"; }
+body() { jq -r 'select(.method == "POST" and .path == "/repos/o/r/issues") | .body.body' "$WORK/requests.jsonl"; }
 labels() { jq -c 'select(.method == "POST" and .path == "/repos/o/r/issues") | .body.labels' "$WORK/requests.jsonl" | sort -u; }
+
+# The git wrapper: one line per command, "<arguments><TAB><key><TAB><value>"
+# of GIT_CONFIG_KEY_0 and GIT_CONFIG_VALUE_0.
+REAL_GIT=$(command -v git)
+mkdir -p "$WORK/bin"
+cat >"$WORK/bin/git" <<EOF
+#!/bin/sh
+printf '%s\t%s\t%s\n' "\$*" "\${GIT_CONFIG_KEY_0:-}" "\${GIT_CONFIG_VALUE_0:-}" >>"$WORK/git.log"
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$WORK/bin/git"
 
 # Three bare repositories. One commit is enough: the script reads refs only.
 git init -q "$WORK/seed"
@@ -86,12 +104,19 @@ for b in kubehz/v1.0.1 kubehz/v1.0.2 kubehz/ci-fleet-fixes; do ref kkp "refs/hea
 run_check() {
   : >"$WORK/requests.jsonl"
   : >"$WORK/summary"
+  : >"$WORK/git.log"
   rc=0
-  OUT=$(env GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_API_URL="$API" GITHUB_STEP_SUMMARY="$WORK/summary" \
+  OUT=$(env PATH="$WORK/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_API_URL="$API" GITHUB_STEP_SUMMARY="$WORK/summary" \
     ORIGIN_URL="$WORK/origin.git" KKP_URL="$WORK/kkp.git" UPSTREAM_URL="$WORK/upstream.git" \
     RUN_URL=https://example.test/run "$@" "$SCRIPT" 2>&1) || rc=$?
 }
 short() { tail -n 3 <<<"$1" | tr '\n' ' '; }
+sections() { grep -c '^### ' <<<"$(body)" || true; }
+# has <text> / has_line <line>: the issue body has the text, or the whole
+# line. A here-string, not a pipe: with pipefail, grep -q that stops early
+# can fail the writer of a long body.
+has() { grep -qF -- "$1" <<<"$(body)"; }
+has_line() { grep -qxF -- "$1" <<<"$(body)"; }
 
 # Up to date: no issue. The rc tag and the other minor do not count.
 run_check
@@ -103,30 +128,31 @@ else fail "up to date: rc=$rc issues=[$(titles)] $(short "$OUT")"; fi
 # Upstream has a newer release in the minor: one labelled issue with the steps.
 ref upstream refs/tags/v1.0.3
 run_check
-t="upstream-sync: kubermatic-dashboard needs kubehz/v1.0.3-b51"
-if [[ $rc -eq 3 && "$(titles)" == "$t" && "$(labels)" == '["ci-red:upstream-sync"]' ]]; then
-  pass "upstream v1.0.3: exit 3 and one labelled issue"
+if [[ $rc -eq 3 && "$(titles)" == "$T" && "$(labels)" == '["ci-red:upstream-sync"]' && "$(body | head -n1)" == "$MARK" ]]; then
+  pass "upstream v1.0.3: exit 3 and one labelled issue with the constant title and the marker line"
 else fail "upstream newer: rc=$rc issues=[$(titles)] labels=$(labels) $(short "$OUT")"; fi
-if body_of "$t" | grep -qF 'git cherry-pick -x v1.0.2..origin/kubehz/v1.0.2-b51' &&
-  body_of "$t" | grep -qF 'docker.kubehz.in.net/kkp/dashboard:v1.0.3' &&
-  body_of "$t" | grep -qF 'before the KKP fork moves to `v1.0.3`' &&
-  body_of "$t" | grep -qF '| newest series of the KKP fork | `kubehz/v1.0.2` |'; then
+if has_line '### kubermatic-dashboard needs kubehz/v1.0.3-b51' &&
+  has 'git cherry-pick -x v1.0.2..origin/kubehz/v1.0.2-b51' &&
+  has 'docker.kubehz.in.net/kkp/dashboard:v1.0.3' &&
+  has 'before the KKP fork moves to `v1.0.3`' &&
+  has '| newest series of the KKP fork | `kubehz/v1.0.2` |'; then
   pass "upstream v1.0.3: the issue names the versions, the cherry-pick range and the image"
-else fail "upstream newer: body=$(body_of "$t" | head -n 12 | tr '\n' ' ')"; fi
+else fail "upstream newer: body=$(body | head -n 12 | tr '\n' ' ')"; fi
 
-# The KKP fork moved to v1.0.3 too: still one issue (no second one for K).
+# The KKP fork moved to v1.0.3 too: still one issue with one section.
 ref kkp refs/heads/kubehz/v1.0.3
 run_check
-if [[ $rc -eq 3 && "$(titles)" == "$t" ]]; then pass "KKP and upstream at v1.0.3: one issue"; else fail "K = U: rc=$rc issues=[$(titles)]"; fi
+if [[ $rc -eq 3 && "$(titles)" == "$T" && "$(sections)" -eq 1 ]]; then pass "KKP and upstream at v1.0.3: one issue, one section"; else fail "K = U: rc=$rc issues=[$(titles)] sections=$(sections)"; fi
 
-# The KKP fork has a series that upstream did not release: two issues.
+# The KKP fork has a series that upstream did not release: one issue with a
+# section for each version.
 ref kkp refs/heads/kubehz/v1.0.4
 run_check
-t4="upstream-sync: kubermatic-dashboard needs kubehz/v1.0.4-b51"
-if [[ $rc -eq 3 && "$(titles | sort | tr '\n' '|')" == "${t}|${t4}|" ]] &&
-  body_of "$t4" | grep -qF 'Upstream has no tag `v1.0.4`' && body_of "$t4" | grep -qF 'The KKP fork has the series `kubehz/v1.0.4`'; then
-  pass "KKP v1.0.4 without an upstream tag: an issue for each version, the second says upstream has no tag"
-else fail "K > U: rc=$rc issues=[$(titles | tr '\n' '|')]"; fi
+if [[ $rc -eq 3 && "$(titles)" == "$T" && "$(sections)" -eq 2 ]] &&
+  has_line '### kubermatic-dashboard needs kubehz/v1.0.4-b51' &&
+  has 'Upstream has no tag `v1.0.4`' && has 'The KKP fork has the series `kubehz/v1.0.4`'; then
+  pass "KKP v1.0.4 without an upstream tag: one issue, a section for each version, the second says upstream has no tag"
+else fail "K > U: rc=$rc issues=[$(titles | tr '\n' '|')] sections=$(sections)"; fi
 unref kkp refs/heads/kubehz/v1.0.4
 unref kkp refs/heads/kubehz/v1.0.3
 
@@ -139,11 +165,49 @@ if [[ $rc -eq 0 && -z "$(titles)" ]]; then pass "the new series exists and is th
 # The default branch is not the newest series.
 git -C "$WORK/origin.git" symbolic-ref HEAD refs/heads/kubehz/v1.0.1-b51
 run_check
-td="upstream-sync: make kubehz/v1.0.3-b51 the default branch of kubermatic-dashboard"
-if [[ $rc -eq 3 && "$(titles)" == "$td" ]] && body_of "$td" | grep -qF 'git checkout origin/kubehz/v1.0.1-b51 -- .github/workflows/kubehz-upstream-check.yml kubehz/'; then
-  pass "a stale default branch: one labelled issue that says how to move it"
+if [[ $rc -eq 3 && "$(titles)" == "$T" ]] && has_line '### Make kubehz/v1.0.3-b51 the default branch' &&
+  has 'git checkout origin/kubehz/v1.0.1-b51 -- .github/workflows/kubehz-upstream-check.yml kubehz/'; then
+  pass "a stale default branch: the issue says how to move it"
 else fail "default branch: rc=$rc issues=[$(titles)]"; fi
+
+# The issue of the check is open: a comment, no new issue.
+jq -n --arg m "$MARK" '{"GET /repos/o/r/issues": [200, [{number: 7, title: "upstream-sync: kubermatic-dashboard needs a hand",
+  user: {login: "github-actions[bot]"}, body: ($m + "\n\nold"), labels: [{name: "ci-red:upstream-sync"}]}]],
+  "POST /repos/o/r/issues/7/comments": [201, {html_url: "https://example.test/o/r/issues/7#c1"}]}' >"$WORK/extra.json"
+run_check
+if [[ $rc -eq 3 && -z "$(titles)" && "$(jq -r 'select(.method == "POST") | .path' "$WORK/requests.jsonl")" == /repos/o/r/issues/7/comments ]]; then
+  pass "the open issue of the check gets a comment"
+else fail "comment: rc=$rc issues=[$(titles)] $(short "$OUT")"; fi
+# A person opened an issue with the same title: the check does not use it.
+jq -n --arg m "$MARK" '{"GET /repos/o/r/issues": [200, [{number: 8, title: "upstream-sync: kubermatic-dashboard needs a hand",
+  user: {login: "someone"}, body: ($m + "\n\ncopied"), labels: [{name: "ci-red:upstream-sync"}]}]]}' >"$WORK/extra.json"
+run_check
+if [[ $rc -eq 3 && "$(titles)" == "$T" && -z "$(jq -r 'select(.path | endswith("/comments")) | .path' "$WORK/requests.jsonl")" ]]; then
+  pass "an issue of a person with the same title is not used: a new issue"
+else fail "identity: rc=$rc issues=[$(titles)] $(short "$OUT")"; fi
+rm -f "$WORK/extra.json"
 git -C "$WORK/origin.git" symbolic-ref HEAD refs/heads/kubehz/v1.0.3-b51
+
+# The tokens. GH_TOKEN goes to the two reads of this repository, KKP_TOKEN to
+# the read of the KKP fork, no token to upstream. Each as the auth header in
+# the environment of the one git command; never on a command line or in the
+# output.
+run_check GH_TOKEN=origin-secret KKP_TOKEN=kkp-secret
+hdr() { printf 'AUTHORIZATION: basic %s' "$(printf 'x-access-token:%s' "$1" | base64 -w0)"; }
+key=http.https://github.com/.extraheader
+# reads <repository>: the key and the header of each git command that reads it.
+reads() { awk -F '\t' -v r="$WORK/$1.git" 'index($1, r) { print $2 "|" $3 }' "$WORK/git.log" | sort -u; }
+if [[ $rc -eq 0 && "$(reads origin)" == "${key}|$(hdr origin-secret)" &&
+  "$(awk -F '\t' -v r="$WORK/origin.git" 'index($1, r)' "$WORK/git.log" | wc -l)" -eq 2 &&
+  "$(reads kkp)" == "${key}|$(hdr kkp-secret)" && "$(reads upstream)" == "|" ]]; then
+  pass "tokens: GH_TOKEN for both reads of this repository, KKP_TOKEN for the KKP fork, none for upstream"
+else fail "tokens: rc=$rc log=$(tr '\t\n' '| ' <"$WORK/git.log")"; fi
+secrets_re="secret|$(printf 'x-access-token:origin-secret' | base64 -w0 | cut -c1-16)|$(printf 'x-access-token:kkp-secret' | base64 -w0 | cut -c1-16)"
+if ! cut -f1 "$WORK/git.log" | grep -qE "$secrets_re" && ! grep -qE "$secrets_re" <<<"$OUT"; then
+  pass "tokens: not on a git command line, not in the output"
+else fail "tokens leak: args=$(cut -f1 "$WORK/git.log" | tr '\n' '|') out=$(short "$OUT")"; fi
+run_check GH_TOKEN=""
+if [[ $rc -eq 0 && "$(reads origin)" == "|" ]]; then pass "tokens: without GH_TOKEN, no header"; else fail "no GH_TOKEN: rc=$rc $(reads origin)"; fi
 
 # The KKP fork cannot be read. Without a token: a warning, and the minor of
 # the series here. With a token: an error.
@@ -152,18 +216,22 @@ if [[ $rc -eq 0 && "$OUT" == *"::warning"*"KKP_TOKEN is not set"* && "$OUT" == *
   grep -qF 'not read (no token' "$WORK/summary"; then
   pass "no token: a warning, the minor of the series here, and the job summary says so"
 else fail "no token: rc=$rc $(short "$OUT")"; fi
-run_check KKP_URL="$WORK/missing.git" KKP_TOKEN=secret-token
+run_check KKP_URL="$WORK/missing%20.git" KKP_TOKEN=secret-token
 if [[ $rc -eq 1 && "$OUT" == *"::error"*"cannot read the KKP fork"* && -z "$(titles)" && "$OUT" != *"secret-token"* ]]; then
   pass "a token and a failed read: exit 1, no issue, the token is not in the output"
 else fail "token read fails: rc=$rc $(short "$OUT")"; fi
+if [[ "$(grep -c '^::error' <<<"$OUT")" -eq 1 && "$(grep '^::error' <<<"$OUT")" == *"missing%2520.git"* ]]; then
+  pass "the git error in the annotation is escaped (% as %25)"
+else fail "escape: $(grep '^::error' <<<"$OUT")"; fi
 run_check ORIGIN_URL="$WORK/missing.git"
 if [[ $rc -eq 1 && "$OUT" == *"cannot read the branches"* ]]; then pass "this repository cannot be read: exit 1"; else fail "origin read: rc=$rc"; fi
 
-# A dry run: the title starts with [dry run], and there is no label.
+# A dry run: the title starts with [dry run], another marker, no label.
 ref upstream refs/tags/v1.0.4
-run_check PREFIX="[dry run] " ISSUE_LABEL=""
-if [[ $rc -eq 3 && "$(titles)" == "[dry run] upstream-sync: kubermatic-dashboard needs kubehz/v1.0.4-b51" && "$(labels)" == null ]]; then
-  pass "dry run: [dry run] title, no label"
+run_check PREFIX="[dry run] " ISSUE_LABEL="" ISSUE_MARKER='<!-- kubehz-upstream-check:dry-run -->'
+if [[ $rc -eq 3 && "$(titles)" == "[dry run] $T" && "$(labels)" == null &&
+  "$(body | head -n1)" == '<!-- kubehz-upstream-check:dry-run -->' ]]; then
+  pass "dry run: [dry run] title, another marker, no label"
 else fail "dry run: rc=$rc issues=[$(titles)] labels=$(labels)"; fi
 
 # The workflow: the check step maps exit 3 to issued=true and a failed step.
@@ -182,18 +250,19 @@ for want in 0 1 3; do
   got="rc=$rc output=$(cat "$WORK/output")"
   case "$want" in
     0) if [[ "$got" == "rc=0 output=" ]]; then pass "step: exit 0 passes"; else fail "step 0: $got"; fi ;;
-    1) if [[ "$got" == "rc=1 output=" ]]; then pass "step: an error fails, and the last step opens the issue"; else fail "step 1: $got"; fi ;;
+    1) if [[ "$got" == "rc=1 output=" ]]; then pass "step: an error fails, and the last step comments on the issue"; else fail "step 1: $got"; fi ;;
     3) if [[ "$got" == "rc=1 output=issued=true" ]]; then pass "step: a finding fails the step with issued=true"; else fail "step 3: $got"; fi ;;
   esac
 done
 
-if python3 - "$WORKFLOW" <<'EOF'; then pass "structure: runner, pins, credentials, tokens, label, last step"; else fail "structure (see the lines above)"; fi
+if python3 - "$WORKFLOW" "$SCRIPT" <<'EOF'; then pass "structure: runner, pins, credentials, tokens, label, marker, one title, last step"; else fail "structure (see the lines above)"; fi
 import re, sys, yaml
 wf = yaml.safe_load(open(sys.argv[1]))
+script = open(sys.argv[2]).read()
 job = wf["jobs"]["check"]
 errors = []
 if job.get("runs-on") != "ubuntu-latest":
-    errors.append("a public repository runs on GitHub-hosted runners only")
+    errors.append("the job runs on GitHub-hosted runners only")
 if set(wf["permissions"]) != {"contents", "issues"} or wf["permissions"]["contents"] != "read":
     errors.append(f"permissions: {wf['permissions']}")
 for s in job["steps"]:
@@ -206,13 +275,22 @@ for s in job["steps"]:
 check = [s for s in job["steps"] if s.get("name") == "Check the upstream releases"][0]
 if check["env"].get("KKP_TOKEN") != "${{ secrets.KKP_FORK_READ_TOKEN }}":
     errors.append("KKP_TOKEN does not come from the secret KKP_FORK_READ_TOKEN")
+if check["env"].get("GH_TOKEN") != "${{ github.token }}":
+    errors.append("the reads of this repository do not get GITHUB_TOKEN")
 last = [s for s in job["steps"] if s.get("name") == "Open the issue for a failed step"][0]
 if "cancelled()" not in last["if"] or "steps.check.outputs.issued" not in last["if"]:
     errors.append("the last step does not run on a cancel, or does not skip after an issue")
 if '"$ISSUE_LABEL"' not in last["run"]:
     errors.append("the last issue has no label")
+title = "upstream-sync: kubermatic-dashboard needs a hand"
+if f'"${{PREFIX}}{title}"' not in last["run"] or f'TITLE="${{PREFIX}}{title}"' not in script:
+    errors.append("the last step and the script do not use the one title")
 if job["env"]["ISSUE_LABEL"] != "${{ github.event.inputs.dry_run != 'true' && 'ci-red:upstream-sync' || '' }}":
     errors.append("ISSUE_LABEL is not ci-red:upstream-sync outside a dry run")
+if job["env"].get("ISSUE_MARKER") != "${{ github.event.inputs.dry_run == 'true' && '<!-- kubehz-upstream-check:dry-run -->' || '<!-- kubehz-upstream-check -->' }}":
+    errors.append(f"ISSUE_MARKER: {job['env'].get('ISSUE_MARKER')}")
+if '"$KKP_TOKEN"' in script or "kkp_args" in script or re.search(r"git -c [^\n]*extraheader", script):
+    errors.append("a token can reach a git command line")
 for e in errors:
     print("  " + e)
 sys.exit(1 if errors else 0)
