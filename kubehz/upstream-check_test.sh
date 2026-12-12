@@ -99,6 +99,9 @@ for t in v1.0.0 v1.0.1 v1.0.2 v1.0.3-rc.1 v1.1.0; do ref upstream "refs/tags/$t"
 for b in kubehz/v1.0.1-b51 kubehz/v1.0.2-b51 dashapi-fix; do ref origin "refs/heads/$b"; done
 git -C "$WORK/origin.git" symbolic-ref HEAD refs/heads/kubehz/v1.0.2-b51
 for b in kubehz/v1.0.1 kubehz/v1.0.2 kubehz/ci-fixes; do ref kkp "refs/heads/$b"; done
+# public_has <text>: the text is in a public output of the last run (the log,
+# the step summary or the issue body).
+public_has() { grep -qF -- "$1" <<<"$OUT"$'\n'"$(cat "$WORK/summary")"$'\n'"$(body)"; }
 
 # run_check [VAR=value...]: run the script; sets rc and OUT.
 run_check() {
@@ -120,7 +123,7 @@ has_line() { grep -qxF -- "$1" <<<"$(body)"; }
 
 # Up to date: no issue. The rc tag and the other minor do not count.
 run_check
-if [[ $rc -eq 0 && -z "$(titles)" && "$OUT" == *"series=v1.0.2 kkp=v1.0.2 upstream=v1.0.2 default=kubehz/v1.0.2-b51"* ]] &&
+if [[ $rc -eq 0 && -z "$(titles)" && "$OUT" == *"series=v1.0.2 kkp=read upstream=v1.0.2 default=kubehz/v1.0.2-b51"* ]] &&
   grep -qF '| newest upstream release in v1.0 | `v1.0.2` |' "$WORK/summary"; then
   pass "up to date: exit 0, no issue, the versions in the job summary"
 else fail "up to date: rc=$rc issues=[$(titles)] $(short "$OUT")"; fi
@@ -131,12 +134,13 @@ run_check
 if [[ $rc -eq 3 && "$(titles)" == "$T" && "$(labels)" == '["ci-red:upstream-sync"]' && "$(body | head -n1)" == "$MARK" ]]; then
   pass "upstream v1.0.3: exit 3 and one labelled issue with the constant title and the marker line"
 else fail "upstream newer: rc=$rc issues=[$(titles)] labels=$(labels) $(short "$OUT")"; fi
-if has_line '### kubermatic-dashboard needs kubehz/v1.0.3-b51' &&
+if has_line '### A newer upstream release exists: v1.0.3' &&
   has 'git cherry-pick -x v1.0.2..origin/kubehz/v1.0.2-b51' &&
   has 'the image `kkp/dashboard:v1.0.3` must be in the registry' &&
   has 'before the KKP fork moves to `v1.0.3`' &&
-  has '| newest series of the KKP fork | `kubehz/v1.0.2` |'; then
-  pass "upstream v1.0.3: the issue names the versions, the cherry-pick range and the image"
+  has '| the KKP fork | read (this public repository does not name its versions) |' &&
+  ! public_has 'kubehz/v1.0.2`' && ! public_has 'kubehz/v1.0.2 '; then
+  pass "upstream v1.0.3: the issue names the upstream release, the cherry-pick range and the image, not the KKP series"
 else fail "upstream newer: body=$(body | head -n 12 | tr '\n' ' ')"; fi
 
 # The KKP fork moved to v1.0.3 too: still one issue with one section.
@@ -145,14 +149,20 @@ run_check
 if [[ $rc -eq 3 && "$(titles)" == "$T" && "$(sections)" -eq 1 ]]; then pass "KKP and upstream at v1.0.3: one issue, one section"; else fail "K = U: rc=$rc issues=[$(titles)] sections=$(sections)"; fi
 
 # The KKP fork has a series that upstream did not release: one issue with a
-# section for each version.
+# section for the upstream release and one for the KKP fork. The private
+# version v1.0.4 and the other branch names of the KKP fork are in no public
+# output: not in the log, the step summary or the issue.
 ref kkp refs/heads/kubehz/v1.0.4
 run_check
 if [[ $rc -eq 3 && "$(titles)" == "$T" && "$(sections)" -eq 2 ]] &&
-  has_line '### kubermatic-dashboard needs kubehz/v1.0.4-b51' &&
-  has 'Upstream has no tag `v1.0.4`' && has 'The KKP fork has the series `kubehz/v1.0.4`'; then
-  pass "KKP v1.0.4 without an upstream tag: one issue, a section for each version, the second says upstream has no tag"
+  has_line '### A newer upstream release exists: v1.0.3' &&
+  has_line '### The KKP fork runs a version without a series branch here' &&
+  has 'the image `kkp/dashboard:<version>` must be in the registry'; then
+  pass "KKP v1.0.4 without an upstream tag: one issue, a section for the upstream release and one for the KKP fork"
 else fail "K > U: rc=$rc issues=[$(titles | tr '\n' '|')] sections=$(sections)"; fi
+if ! public_has 'v1.0.4' && ! public_has 'ci-fixes' && ! public_has 'kubehz/v1.0.3`' && [[ "$OUT" == *"kkp=read"* ]]; then
+  pass "the private KKP fork: no version or branch name of it in the log, the summary or the issue"
+else fail "KKP names leak: $(grep -nE 'v1\.0\.4|ci-fixes' <<<"$OUT"$'\n'"$(cat "$WORK/summary")"$'\n'"$(body)" | head -n 3 | tr '\n' ' ')"; fi
 unref kkp refs/heads/kubehz/v1.0.4
 unref kkp refs/heads/kubehz/v1.0.3
 
@@ -212,7 +222,7 @@ if [[ $rc -eq 0 && "$(reads origin)" == "|" ]]; then pass "tokens: without GH_TO
 # The KKP fork cannot be read. Without a token: a warning, and the minor of
 # the series here. With a token: an error.
 run_check KKP_URL="$WORK/missing.git"
-if [[ $rc -eq 0 && "$OUT" == *"::warning"*"KKP_TOKEN is not set"* && "$OUT" == *"kkp=unknown"* ]] &&
+if [[ $rc -eq 0 && "$OUT" == *"::warning"*"KKP_TOKEN is not set"* && "$OUT" == *"kkp=not-read"* ]] &&
   grep -qF 'not read (no token' "$WORK/summary"; then
   pass "no token: a warning, the minor of the series here, and the job summary says so"
 else fail "no token: rc=$rc $(short "$OUT")"; fi
@@ -220,11 +230,13 @@ run_check KKP_URL="$WORK/missing%20.git" KKP_TOKEN=secret-token
 if [[ $rc -eq 1 && "$OUT" == *"::error"*"cannot read the KKP fork"* && -z "$(titles)" && "$OUT" != *"secret-token"* ]]; then
   pass "a token and a failed read: exit 1, no issue, the token is not in the output"
 else fail "token read fails: rc=$rc $(short "$OUT")"; fi
-if [[ "$(grep -c '^::error' <<<"$OUT")" -eq 1 && "$(grep '^::error' <<<"$OUT")" == *"missing%2520.git"* ]]; then
-  pass "the git error in the annotation is escaped (% as %25)"
-else fail "escape: $(grep '^::error' <<<"$OUT")"; fi
-run_check ORIGIN_URL="$WORK/missing.git"
-if [[ $rc -eq 1 && "$OUT" == *"cannot read the branches"* ]]; then pass "this repository cannot be read: exit 1"; else fail "origin read: rc=$rc"; fi
+if [[ "$OUT" != *"missing"* && "$OUT" != *"$WORK"* && "$OUT" == *"this public log does not show its error"* ]]; then
+  pass "a failed read of the KKP fork: the git error (it names the private repository) is not in the output"
+else fail "KKP error leak: $(grep '^::error' <<<"$OUT")"; fi
+run_check ORIGIN_URL="$WORK/missing%20.git"
+if [[ $rc -eq 1 && "$(grep -c '^::error' <<<"$OUT")" -eq 1 && "$(grep '^::error' <<<"$OUT")" == *"cannot read the branches of"*"missing%2520.git"* ]]; then
+  pass "this repository cannot be read: exit 1, and the annotation is escaped (% as %25)"
+else fail "origin read: rc=$rc $(grep '^::error' <<<"$OUT")"; fi
 
 # A dry run: the title starts with [dry run], another marker, no label.
 ref upstream refs/tags/v1.0.4

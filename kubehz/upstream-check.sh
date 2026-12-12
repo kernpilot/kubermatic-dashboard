@@ -32,12 +32,20 @@
 # (GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0, GIT_CONFIG_VALUE_0): it is not on a
 # command line, and the script never prints it.
 #
+# This repository is public, and so are its logs, step summaries and issues.
+# The KKP fork is private: the script uses K, but it never prints K, a branch
+# name of the KKP fork, or the error text of git for the KKP fork (it can
+# name the private repository). The public output names only U (an upstream
+# release, which is public), the branches of this repository and D.
+#
 # Findings. All findings of a run go into one issue, the issue of this
 # check: title "upstream-sync: kubermatic-dashboard needs a hand", marker
 # ISSUE_MARKER (see kubehz/open-issue.sh). An open issue of the check gets a
 # comment instead. A finding is:
-#   - a version in {U, K} that has no series branch kubehz/<version>-b51
-#     here;
+#   - U has no series branch kubehz/<U>-b51 here: "a newer upstream release
+#     exists: <U>", with the steps;
+#   - K is not U and has no series branch here: a section that does not
+#     name K (read it in the KKP fork), with the same steps;
 #   - D is not the newest series branch (GitHub starts the schedule of this
 #     check, and Dependabot reads the dependency graph, from the default
 #     branch).
@@ -115,67 +123,76 @@ if git_auth "${KKP_TOKEN:-}" ls-remote --heads "$KKP_URL" 'refs/heads/kubehz/*' 
   K=$(sed -nE "s#^[0-9a-f]+\trefs/heads/kubehz/(v${semver})\$#\1#p" "$tmp/kkp" | newest)
   [[ -n "$K" ]] || { echo "::error title=upstream-check::no series branch kubehz/vX.Y.Z in the KKP fork"; exit 1; }
 elif [[ -n "${KKP_TOKEN:-}" ]]; then
-  echo "::error title=upstream-check::$(esc "cannot read the KKP fork with KKP_TOKEN: $(head -c 300 "$tmp/kkp.err" | tr '\n' ' ')")"
+  # The error text of git can name the private repository: not printed.
+  echo "::error title=upstream-check::cannot read the KKP fork with KKP_TOKEN (git ls-remote failed; this public log does not show its error)"
   exit 1
 else
   kkp_note="not read (no token: set the secret KKP_FORK_READ_TOKEN, contents read on the KKP fork)"
   echo "::warning title=upstream-check::the KKP fork is private and KKP_TOKEN is not set; the check uses the minor of the newest series branch here (${S})"
 fi
 
-# U: the newest upstream release in the minor of K (or of S).
+# U: the newest upstream release in the minor of K (or of S). Before U is
+# known, the minor of K is not printed.
 ref="${K:-$S}"
 minor="${ref%.*}"
+minor_name="${minor}"
+[[ -z "$K" ]] || minor_name="the minor of the KKP fork"
 git ls-remote --tags --refs "$UPSTREAM_URL" "refs/tags/${minor}.*" >"$tmp/upstream" ||
   { echo "::error title=upstream-check::$(esc "cannot read the tags of ${UPSTREAM_URL}")"; exit 1; }
 U=$(sed -nE "s#^[0-9a-f]+\trefs/tags/(v${semver})\$#\1#p" "$tmp/upstream" | grep -F "${minor}." | newest || true)
-[[ -n "$U" ]] || { echo "::error title=upstream-check::upstream has no release tag in ${minor}"; exit 1; }
+[[ -n "$U" ]] || { echo "::error title=upstream-check::upstream has no release tag in ${minor_name}"; exit 1; }
 
 {
   printf '| | |\n|---|---|\n'
   printf '| newest series branch here | `kubehz/%s-b51` |\n' "$S"
-  printf '| newest series of the KKP fork | %s |\n' "${K:+\`kubehz/$K\`}${kkp_note}"
+  printf '| the KKP fork | %s |\n' "${kkp_note:-read (this public repository does not name its versions)}"
   printf '| newest upstream release in %s | `%s` |\n' "$minor" "$U"
   printf '| default branch here | `%s` |\n' "$D"
 } >"$tmp/versions.md"
 cat "$tmp/versions.md" >>"$SUMMARY"
-echo "series=${S} kkp=${K:-unknown} upstream=${U} default=${D}"
+echo "series=${S} kkp=$([[ -n "$K" ]] && echo read || echo not-read) upstream=${U} default=${D}"
 
 # The findings go into one body, one section each.
 findings="$tmp/findings.md"
 : >"$findings"
 found=0
 
-# Finding 1: a version that kubehz needs, with no series branch.
-mapfile -t needed < <(printf '%s\n' "$U" ${K:+"$K"} | sort -u -V)
-for v in "${needed[@]}"; do
-  has_series "$v" && continue
+# steps <version>: the steps of a new series, for a person (this check
+# changes nothing).
+steps() {
+  local v="$1"
+  printf 'The KKP operator runs the dashboard-api image `kkp/dashboard` with the tag of its own version. So the image `kkp/dashboard:%s` must be in the registry before the KKP fork moves to `%s`.\n\n' "$v" "$v"
+  printf 'The steps, for a person (this check changes nothing):\n\n'
+  printf '1. In a clone of this repository: `git fetch origin && git fetch https://github.com/kubermatic/dashboard.git tag %s tag %s`\n' "$v" "$S"
+  printf '2. `git checkout -b kubehz/%s-b51 %s`\n' "$v" "$v"
+  printf '3. Replay the patches of the newest series: `git cherry-pick -x %s..origin/kubehz/%s-b51`. Each patch carries its regression test; keep it. A conflict: keep the intent of the patch on the new upstream code (the README of the image build names each patch).\n' "$S" "$S"
+  printf '4. Carry the files of this check and the empty Dependabot config: `git checkout origin/%s -- .github/workflows/kubehz-upstream-check.yml kubehz/ .github/dependabot.yml`, then commit.\n' "$D"
+  printf '5. Push `kubehz/%s-b51`, have it reviewed, and make it the default branch (Settings, General, Default branch).\n' "$v"
+  printf '6. In the image build of the dashboard-api: set `FROM quay.io/kubermatic/dashboard:%s@sha256:<digest>` and the labels in the Dockerfile, export the patch files again from the new branch (the README there says how), and build the image from this repository at the full commit of the new branch.\n' "$v"
+  printf '7. After the review, push the image that the build made ONCE (the kkp/ tags are immutable): tag it `kkp/dashboard:%s` in the registry, push it, and read the pushed digest back. Do this before the KKP fork moves to `%s`.\n\n' "$v" "$v"
+}
+
+# Finding 1: a newer upstream release, with no series branch here.
+if ! has_series "$U"; then
   found=$((found + 1))
   {
-    printf '### kubermatic-dashboard needs kubehz/%s-b51\n\n' "$v"
-    if [[ "$v" == "$U" ]]; then
-      printf 'Upstream kubermatic/dashboard released `%s`. This repository has no series branch `kubehz/%s-b51`.' "$v" "$v"
-    else
-      printf 'The KKP fork has the series `kubehz/%s`. This repository has no series branch `kubehz/%s-b51`.' "$v" "$v"
-    fi
-    if [[ -n "$K" && "$(printf '%s\n' "$v" "$K" | newest)" == "$K" && "$v" != "$K" ]]; then
-      printf ' The KKP fork runs an older version (`%s`).' "$K"
-    fi
-    printf '\n\nThe KKP operator runs the dashboard-api image `kkp/dashboard` with the tag of its own version. So the image `kkp/dashboard:%s` must be in the registry before the KKP fork moves to `%s`.\n\n' "$v" "$v"
-    if ! git ls-remote --exit-code --tags --refs "$UPSTREAM_URL" "refs/tags/${v}" >/dev/null 2>&1; then
-      printf '**Upstream has no tag `%s`.** A series needs the upstream release first.\n\n' "$v"
-    fi
-    printf 'The steps, for a person (this check changes nothing):\n\n'
-    printf '1. In a clone of this repository: `git fetch origin && git fetch https://github.com/kubermatic/dashboard.git tag %s tag %s`\n' "$v" "$S"
-    printf '2. `git checkout -b kubehz/%s-b51 %s`\n' "$v" "$v"
-    printf '3. Replay the patches of the newest series: `git cherry-pick -x %s..origin/kubehz/%s-b51`. Each patch carries its regression test; keep it. A conflict: keep the intent of the patch on the new upstream code (the README of the image build names each patch).\n' "$S" "$S"
-    printf '4. Carry the files of this check and the empty Dependabot config: `git checkout origin/%s -- .github/workflows/kubehz-upstream-check.yml kubehz/ .github/dependabot.yml`, then commit.\n' "$D"
-    printf '5. Push `kubehz/%s-b51`, have it reviewed, and make it the default branch (Settings, General, Default branch).\n' "$v"
-    printf '6. In the image build of the dashboard-api: set `FROM quay.io/kubermatic/dashboard:%s@sha256:<digest>` and the labels in the Dockerfile, export the patch files again from the new branch (the README there says how), and build the image from this repository at the full commit of the new branch.\n' "$v"
-    printf '7. After the review, push the image that the build made ONCE (the kkp/ tags are immutable): tag it `kkp/dashboard:%s` in the registry, push it, and read the pushed digest back. Do this before the KKP fork moves to `%s`.\n\n' "$v" "$v"
+    printf '### A newer upstream release exists: %s\n\n' "$U"
+    printf 'Upstream kubermatic/dashboard released `%s`. This repository has no series branch `kubehz/%s-b51`.\n\n' "$U" "$U"
+    steps "$U"
   } >>"$findings"
-done
+fi
+# Finding 2: the version of the KKP fork (when it is not U) has no series
+# branch here. The section does not name the version.
+if [[ -n "$K" && "$K" != "$U" ]] && ! has_series "$K"; then
+  found=$((found + 1))
+  {
+    printf '### The KKP fork runs a version without a series branch here\n\n'
+    printf 'The newest series of the KKP fork has no series branch `kubehz/<version>-b51` in this repository. This repository is public, so the issue does not name the version: read the newest branch `kubehz/vX.Y.Z` of the KKP fork. When upstream has no tag of that version, the series needs the upstream release first.\n\n'
+    steps '<version>'
+  } >>"$findings"
+fi
 
-# Finding 2: the default branch is not the newest series.
+# Finding 3: the default branch is not the newest series.
 if [[ "$D" != "kubehz/${S}-b51" ]]; then
   found=$((found + 1))
   {

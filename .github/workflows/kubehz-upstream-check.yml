@@ -9,9 +9,11 @@
 # dependency bumps on a series. So the job checks, with kubehz/upstream-check.sh:
 # - a version that kubehz needs has no series branch here: the newest
 #   upstream release in the minor of the newest series of the KKP fork, and
-#   that KKP series itself. The issue names the versions and the steps of a
-#   new series (the image must be in the registry before the KKP fork
-#   moves);
+#   that KKP series itself. The issue gives the steps of a new series (the
+#   image must be in the registry before the KKP fork moves). This
+#   repository is public, and so are its logs, step summaries and issues:
+#   they name the upstream release, never a version or a branch of the
+#   private KKP fork;
 # - the default branch is not the newest series branch.
 # The findings of a run go into the one issue of this check, with the title
 # "upstream-sync: kubermatic-dashboard needs a hand" and the label
