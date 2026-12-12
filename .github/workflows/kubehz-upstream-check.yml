@@ -3,14 +3,15 @@
 #
 # This repository keeps one series branch per KKP version,
 # kubehz/<version>-b51: the upstream tag plus the kubehz patch commits.
-# kubehz-cluster builds the dashboard-api image kkp/dashboard:<version> from
-# it, and the KKP operator runs that image with the tag of its own version.
+# The dashboard-api image kkp/dashboard:<version> is built from it, and the
+# KKP operator runs that image with the tag of its own version.
 # A new series comes only from a newer upstream release, never from
 # dependency bumps on a series. So the job checks, with kubehz/upstream-check.sh:
 # - a version that kubehz needs has no series branch here: the newest
 #   upstream release in the minor of the newest series of the KKP fork, and
 #   that KKP series itself. The issue names the versions and the steps of a
-#   new series (the image must be in Harbor before the KKP fork moves);
+#   new series (the image must be in the registry before the KKP fork
+#   moves);
 # - the default branch is not the newest series branch.
 # The findings of a run go into the one issue of this check, with the title
 # "upstream-sync: kubermatic-dashboard needs a hand" and the label
@@ -23,17 +24,17 @@
 # gives no label, another marker, and a title that starts with "[dry run]".
 #
 # The reads of this repository use GITHUB_TOKEN (GH_TOKEN; contents read),
-# so they work when the repository is private. The KKP fork
-# (kernpilot/kubermatic) is private, and GITHUB_TOKEN reads only this
-# repository. The secret KKP_FORK_READ_TOKEN (contents read on
-# kernpilot/kubermatic) lets the check read it. Without the secret, the check
+# so they work when the repository is private. The KKP fork (the
+# repository kubermatic of the same owner) is private, and GITHUB_TOKEN reads
+# only this repository. The secret KKP_FORK_READ_TOKEN (contents read on the
+# KKP fork) lets the check read it. Without the secret, the check
 # uses the minor of the newest series here, and a warning says so. Each token
 # reaches git as an auth header in the environment of one git command, never
 # on a command line, and the job never prints it. The checkout keeps no
 # credentials.
 #
-# This repository is public, so the job runs on a GitHub-hosted runner,
-# never on the kubehz fleet. GitHub starts the schedule from the default
+# This repository is public, so the job runs on a GitHub-hosted runner.
+# GitHub starts the schedule from the default
 # branch only: a new default branch must carry this file and kubehz/.
 #
 # Actions are pinned by commit SHA (the pin of kernpilot/kine and

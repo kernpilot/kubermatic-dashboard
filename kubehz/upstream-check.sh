@@ -4,22 +4,23 @@
 # week. It changes no branch: a person makes the new series (the steps are in
 # the issue).
 #
-#   GH_TOKEN=<token> GITHUB_REPOSITORY=kernpilot/kubermatic-dashboard \
+#   GH_TOKEN=<token> GITHUB_REPOSITORY=<owner>/kubermatic-dashboard \
 #     [KKP_TOKEN=<token>] kubehz/upstream-check.sh
 #
 # The model. This repository keeps one series branch per KKP version:
 # kubehz/<version>-b51 = the upstream tag <version> of kubermatic/dashboard
-# plus the kubehz patch commits. kubehz-cluster builds the dashboard-api
-# image kkp/dashboard:<version> from it (clusters/.targets/kkp/b51/), and the
-# KKP operator runs that image with the tag of its own version. So each KKP
-# version needs a series branch here, and its image in Harbor before the KKP
-# fork moves to that version. Updates come only by a new series from a newer
+# plus the kubehz patch commits. The dashboard-api image
+# kkp/dashboard:<version> is built from it, and the KKP operator runs that
+# image with the tag of its own version. So each KKP version needs a series
+# branch here, and its image in the registry before the KKP fork moves to
+# that version. Updates come only by a new series from a newer
 # upstream release, never by dependency bumps on a series.
 #
 # What the script reads (git ls-remote only, no clone):
 #   S  the newest series branch kubehz/vX.Y.Z-b51 here (ORIGIN_URL). The
 #      read uses GH_TOKEN, so it works when this repository is private.
-#   K  the newest series branch kubehz/vX.Y.Z of the KKP fork (KKP_URL). That
+#   K  the newest series branch kubehz/vX.Y.Z of the KKP fork (KKP_URL;
+#      default: the repository kubermatic of the same owner). That
 #      repository is private: the read needs KKP_TOKEN. Without the token,
 #      when the read fails, K is unknown, the minor of S counts instead, and
 #      a warning says so. With the token, a failed read is an error.
@@ -56,7 +57,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ORIGIN_URL="${ORIGIN_URL:-https://github.com/${GITHUB_REPOSITORY:?upstream-check: set GITHUB_REPOSITORY}.git}"
-KKP_URL="${KKP_URL:-https://github.com/kernpilot/kubermatic.git}"
+KKP_URL="${KKP_URL:-https://github.com/${GITHUB_REPOSITORY%%/*}/kubermatic.git}"
 UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/kubermatic/dashboard.git}"
 PREFIX="${PREFIX:-}"
 ISSUE_LABEL="${ISSUE_LABEL-ci-red:upstream-sync}"
@@ -117,7 +118,7 @@ elif [[ -n "${KKP_TOKEN:-}" ]]; then
   echo "::error title=upstream-check::$(esc "cannot read the KKP fork with KKP_TOKEN: $(head -c 300 "$tmp/kkp.err" | tr '\n' ' ')")"
   exit 1
 else
-  kkp_note="not read (no token: set the secret KKP_FORK_READ_TOKEN, contents read on kernpilot/kubermatic)"
+  kkp_note="not read (no token: set the secret KKP_FORK_READ_TOKEN, contents read on the KKP fork)"
   echo "::warning title=upstream-check::the KKP fork is private and KKP_TOKEN is not set; the check uses the minor of the newest series branch here (${S})"
 fi
 
@@ -159,18 +160,18 @@ for v in "${needed[@]}"; do
     if [[ -n "$K" && "$(printf '%s\n' "$v" "$K" | newest)" == "$K" && "$v" != "$K" ]]; then
       printf ' The KKP fork runs an older version (`%s`).' "$K"
     fi
-    printf '\n\nThe KKP operator runs the dashboard-api image `docker.kubehz.in.net/kkp/dashboard` with the tag of its own version. So the image `kkp/dashboard:%s` must be in Harbor before the KKP fork moves to `%s` (`scripts/kkp/pinrev.sh` in kubehz-cluster checks it).\n\n' "$v" "$v"
+    printf '\n\nThe KKP operator runs the dashboard-api image `kkp/dashboard` with the tag of its own version. So the image `kkp/dashboard:%s` must be in the registry before the KKP fork moves to `%s`.\n\n' "$v" "$v"
     if ! git ls-remote --exit-code --tags --refs "$UPSTREAM_URL" "refs/tags/${v}" >/dev/null 2>&1; then
       printf '**Upstream has no tag `%s`.** A series needs the upstream release first.\n\n' "$v"
     fi
     printf 'The steps, for a person (this check changes nothing):\n\n'
     printf '1. In a clone of this repository: `git fetch origin && git fetch https://github.com/kubermatic/dashboard.git tag %s tag %s`\n' "$v" "$S"
     printf '2. `git checkout -b kubehz/%s-b51 %s`\n' "$v" "$v"
-    printf '3. Replay the patches of the newest series: `git cherry-pick -x %s..origin/kubehz/%s-b51`. Each patch carries its regression test; keep it. A conflict: keep the intent of the patch on the new upstream code (clusters/.targets/kkp/b51/README.md in kubehz-cluster names each patch).\n' "$S" "$S"
+    printf '3. Replay the patches of the newest series: `git cherry-pick -x %s..origin/kubehz/%s-b51`. Each patch carries its regression test; keep it. A conflict: keep the intent of the patch on the new upstream code (the README of the image build names each patch).\n' "$S" "$S"
     printf '4. Carry the files of this check and the empty Dependabot config: `git checkout origin/%s -- .github/workflows/kubehz-upstream-check.yml kubehz/ .github/dependabot.yml`, then commit.\n' "$D"
     printf '5. Push `kubehz/%s-b51`, have it reviewed, and make it the default branch (Settings, General, Default branch).\n' "$v"
-    printf '6. In kubehz-cluster, `clusters/.targets/kkp/b51/`: set `FROM quay.io/kubermatic/dashboard:%s@sha256:<digest>` and the labels in the Dockerfile, export the patch files again from the new branch (README.md there), and run `build.sh https://github.com/kernpilot/kubermatic-dashboard <full commit>` under the heavy lock.\n' "$v"
-    printf '7. After the review, push the image id that build.sh printed ONCE (the kkp/ tags are immutable): `docker tag <image id> docker.kubehz.in.net/kkp/dashboard:%s && docker push docker.kubehz.in.net/kkp/dashboard:%s`, and read the pushed digest back. Do this before the KKP fork moves to `%s`.\n\n' "$v" "$v" "$v"
+    printf '6. In the image build of the dashboard-api: set `FROM quay.io/kubermatic/dashboard:%s@sha256:<digest>` and the labels in the Dockerfile, export the patch files again from the new branch (the README there says how), and build the image from this repository at the full commit of the new branch.\n' "$v"
+    printf '7. After the review, push the image that the build made ONCE (the kkp/ tags are immutable): tag it `kkp/dashboard:%s` in the registry, push it, and read the pushed digest back. Do this before the KKP fork moves to `%s`.\n\n' "$v" "$v"
   } >>"$findings"
 done
 

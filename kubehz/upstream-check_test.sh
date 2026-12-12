@@ -98,7 +98,7 @@ unref() { git -C "$WORK/$1.git" update-ref -d "$2"; }
 for t in v1.0.0 v1.0.1 v1.0.2 v1.0.3-rc.1 v1.1.0; do ref upstream "refs/tags/$t"; done
 for b in kubehz/v1.0.1-b51 kubehz/v1.0.2-b51 dashapi-fix; do ref origin "refs/heads/$b"; done
 git -C "$WORK/origin.git" symbolic-ref HEAD refs/heads/kubehz/v1.0.2-b51
-for b in kubehz/v1.0.1 kubehz/v1.0.2 kubehz/ci-fleet-fixes; do ref kkp "refs/heads/$b"; done
+for b in kubehz/v1.0.1 kubehz/v1.0.2 kubehz/ci-fixes; do ref kkp "refs/heads/$b"; done
 
 # run_check [VAR=value...]: run the script; sets rc and OUT.
 run_check() {
@@ -133,7 +133,7 @@ if [[ $rc -eq 3 && "$(titles)" == "$T" && "$(labels)" == '["ci-red:upstream-sync
 else fail "upstream newer: rc=$rc issues=[$(titles)] labels=$(labels) $(short "$OUT")"; fi
 if has_line '### kubermatic-dashboard needs kubehz/v1.0.3-b51' &&
   has 'git cherry-pick -x v1.0.2..origin/kubehz/v1.0.2-b51' &&
-  has 'docker.kubehz.in.net/kkp/dashboard:v1.0.3' &&
+  has 'the image `kkp/dashboard:v1.0.3` must be in the registry' &&
   has 'before the KKP fork moves to `v1.0.3`' &&
   has '| newest series of the KKP fork | `kubehz/v1.0.2` |'; then
   pass "upstream v1.0.3: the issue names the versions, the cherry-pick range and the image"
@@ -289,6 +289,8 @@ if job["env"]["ISSUE_LABEL"] != "${{ github.event.inputs.dry_run != 'true' && 'c
     errors.append("ISSUE_LABEL is not ci-red:upstream-sync outside a dry run")
 if job["env"].get("ISSUE_MARKER") != "${{ github.event.inputs.dry_run == 'true' && '<!-- kubehz-upstream-check:dry-run -->' || '<!-- kubehz-upstream-check -->' }}":
     errors.append(f"ISSUE_MARKER: {job['env'].get('ISSUE_MARKER')}")
+if 'KKP_URL="${KKP_URL:-https://github.com/${GITHUB_REPOSITORY%%/*}/kubermatic.git}"' not in script:
+    errors.append("the KKP fork is not the repository kubermatic of the same owner")
 if '"$KKP_TOKEN"' in script or "kkp_args" in script or re.search(r"git -c [^\n]*extraheader", script):
     errors.append("a token can reach a git command line")
 for e in errors:
