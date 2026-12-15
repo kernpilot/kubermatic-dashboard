@@ -1,5 +1,5 @@
 # kubehz: this repo is a pinned SNAPSHOT of upstream kubermatic/dashboard
-# v2.30.4 plus kubehz patches — dependency updates arrive by re-snapshotting
+# v2.31.5 plus kubehz patches — dependency updates arrive by re-snapshotting
 # a newer upstream release, never by drifting the snapshot. Upstream's
 # dependabot config (npm weekly on modules/web) came along with the snapshot
 # and produced pure-churn PRs (#2-#6, closed 2026-08-11); an empty updates
